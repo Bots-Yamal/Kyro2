@@ -21,47 +21,25 @@ const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
 
 let reconnecting = false;
 
+// OBTENER VERSIÓN RECOMENDADA DE BAILEYS
 async function getWhatsAppVersion() {
-  try {
-    const response = await fetch("https://web.whatsapp.com/sw.js", {
-      headers: {
-        "User-Agent": "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 Chrome/131.0.0.0 Safari/537.36",
-        "sec-fetch-site": "none"
-      },
-      signal: AbortSignal.timeout(10000)
-    });
+  const result = await fetchLatestBaileysVersion();
 
-    if (!response.ok) {
-      throw new Error(`HTTP ${response.status}`);
-    }
-
-    const content = await response.text();
-    const match = content.match(/\\?"client_revision\\?":\s*(\d+)/);
-
-    if (!match) {
-      throw new Error("No se encontró client_revision.");
-    }
-
-    const version = [2, 3000, Number(match[1])];
-
-    console.log("Versión de WhatsApp Web:", version.join("."));
-    return version;
-
-  } catch (error) {
-    console.log("No se pudo consultar WhatsApp Web:", error.message);
-    console.log("Usando versión alternativa de Baileys...");
-
-    const result = await fetchLatestBaileysVersion();
-
-    if (!result?.version) {
-      throw new Error("No se pudo obtener una versión compatible.");
-    }
-
-    console.log("Versión alternativa:", result.version.join("."));
-    return result.version;
+  if (!result?.version) {
+    throw new Error("No se pudo obtener una versión compatible.");
   }
+
+  console.log(
+    "Versión de Baileys:",
+    result.version.join("."),
+    "| Última:",
+    result.isLatest
+  );
+
+  return result.version;
 }
 
+// EJECUTAR FFMPEG
 function run(command, args) {
   return new Promise((resolve, reject) => {
     const child = spawn(command, args, {
@@ -89,6 +67,7 @@ function run(command, args) {
   });
 }
 
+// CONVERTIR STREAM A BUFFER
 async function streamToBuffer(stream) {
   const chunks = [];
 
@@ -99,6 +78,7 @@ async function streamToBuffer(stream) {
   return Buffer.concat(chunks);
 }
 
+// DETECTAR ARCHIVOS
 function getMedia(message) {
   const m = message.message || {};
   const quoted = m.extendedTextMessage?.contextInfo?.quotedMessage;
@@ -119,6 +99,7 @@ function getMedia(message) {
   return null;
 }
 
+// DESCARGAR ARCHIVOS
 async function downloadMedia(media) {
   const stream = await downloadContentFromMessage(
     media.node,
@@ -134,6 +115,7 @@ async function downloadMedia(media) {
   return buffer;
 }
 
+// EXTENSIONES
 function safeExt(mime, fallback) {
   const map = {
     "image/jpeg": ".jpg",
@@ -149,6 +131,7 @@ function safeExt(mime, fallback) {
   return map[mime] || fallback;
 }
 
+// INICIAR KYRO
 async function startBot() {
   const { state, saveCreds } =
     await useMultiFileAuthState(config.sessionDir);
@@ -168,11 +151,11 @@ async function startBot() {
 
   sock.ev.on("creds.update", saveCreds);
 
-  // EVENTOS DE CONEXIÓN Y VINCULACIÓN
+  // CONEXIÓN Y VINCULACIÓN
   sock.ev.on("connection.update", async update => {
     const { connection, lastDisconnect } = update;
 
-    // Solicitar código cuando Baileys emite el QR
+    // SOLICITAR CÓDIGO DE VINCULACIÓN
     if (
       update.qr &&
       !state.creds.registered &&
@@ -184,7 +167,7 @@ async function startBot() {
         .replace(/\D/g, "");
 
       if (!phoneNumber) {
-        console.error("❌ Falta configurar PHONE_NUMBER en Bot-Hosting.");
+        console.error("❌ Falta configurar PHONE_NUMBER.");
       } else {
         try {
           console.log("Solicitando código de vinculación...");
@@ -195,11 +178,16 @@ async function startBot() {
           console.log("       💜 KYRO - VINCULACIÓN");
           console.log("      Código:", code);
           console.log("╚════════════════════════════╝\n");
+
           console.log("Introducí el código en WhatsApp.");
 
         } catch (error) {
           pairingRequested = false;
-          console.error("❌ Error al generar el código:", error.message);
+
+          console.error(
+            "❌ Error al generar el código:",
+            error.message
+          );
         }
       }
     }
@@ -224,18 +212,24 @@ async function startBot() {
 
       if (code === DisconnectReason.loggedOut) {
         reconnecting = false;
-        console.log("La sesión fue cerrada. Hay que volver a vincular.");
+
+        console.log(
+          "La sesión fue cerrada. Hay que volver a vincular."
+        );
+
         return;
       }
 
       if (reconnecting) return;
 
       reconnecting = true;
+
       console.log("Reintentando en 10 segundos...");
 
       await sleep(10000);
 
       try {
+        reconnecting = false;
         await startBot();
       } catch (error) {
         reconnecting = false;
@@ -244,7 +238,7 @@ async function startBot() {
     }
   });
 
-  // RECEPCIÓN DE MENSAJES
+  // RECIBIR MENSAJES
   sock.ev.on("messages.upsert", async ({ messages, type }) => {
     if (type !== "notify") return;
 
@@ -275,6 +269,7 @@ async function startBot() {
       let outputPath;
 
       try {
+
         // MENÚ
         if (command === ".menu") {
           await reply(
@@ -289,6 +284,7 @@ async function startBot() {
             "╰━━━━━━━━━━━━━━━━━━━━━━━━━━╯\n\n" +
             "Respondé al archivo con el comando correspondiente."
           );
+
           continue;
         }
 
@@ -298,6 +294,7 @@ async function startBot() {
           await reply(
             "⚠️ Respondé a una imagen o video con el comando correspondiente."
           );
+
           continue;
         }
 
@@ -314,12 +311,15 @@ async function startBot() {
         inputPath = path.join(config.tempDir, id + inputExt);
 
         const buffer = await downloadMedia(media);
+
         fs.writeFileSync(inputPath, buffer);
 
         // STICKER DE IMAGEN
         if (command === ".s") {
           if (media.type !== "image") {
-            throw new Error("Para .s necesitás responder a una imagen.");
+            throw new Error(
+              "Para .s necesitás responder a una imagen."
+            );
           }
 
           outputPath = path.join(config.tempDir, id + ".webp");
@@ -343,7 +343,9 @@ async function startBot() {
         // STICKER ANIMADO
         if (command === ".v") {
           if (media.type !== "video") {
-            throw new Error("Para .v necesitás responder a un video.");
+            throw new Error(
+              "Para .v necesitás responder a un video."
+            );
           }
 
           outputPath = path.join(config.tempDir, id + ".webp");
@@ -370,10 +372,15 @@ async function startBot() {
         // VIDEO CON AUDIO
         if (command === ".sv") {
           if (media.type !== "video") {
-            throw new Error("Para .sv necesitás responder a un video.");
+            throw new Error(
+              "Para .sv necesitás responder a un video."
+            );
           }
 
-          outputPath = path.join(config.tempDir, id + "-audio.mp4");
+          outputPath = path.join(
+            config.tempDir,
+            id + "-audio.mp4"
+          );
 
           await run("ffmpeg", [
             "-y",
@@ -400,10 +407,15 @@ async function startBot() {
         // EXTRAER AUDIO
         if (command === ".au") {
           if (media.type !== "video") {
-            throw new Error("Para .au necesitás responder a un video.");
+            throw new Error(
+              "Para .au necesitás responder a un video."
+            );
           }
 
-          outputPath = path.join(config.tempDir, id + ".mp3");
+          outputPath = path.join(
+            config.tempDir,
+            id + ".mp3"
+          );
 
           await run("ffmpeg", [
             "-y",
@@ -427,7 +439,8 @@ async function startBot() {
 
         await reply(
           "❌ No pude procesar ese archivo.\n" +
-          (error.message || "Revisá el formato e intentá otra vez.")
+          (error.message ||
+            "Revisá el formato e intentá otra vez.")
         );
 
       } finally {
@@ -443,6 +456,7 @@ async function startBot() {
   });
 }
 
+// ARRANCAR BOT
 startBot().catch(error => {
   console.error("No se pudo iniciar Kyro:", error);
   process.exitCode = 1;
