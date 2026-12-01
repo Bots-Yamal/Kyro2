@@ -1,3 +1,4 @@
+
 const {
   default: makeWASocket,
   useMultiFileAuthState,
@@ -5,11 +6,11 @@ const {
   DisconnectReason,
   downloadContentFromMessage
 } = require("@whiskeysockets/baileys");
+
 const pino = require("pino");
-const sharp = require("sharp");
+const qrcode = require("qrcode-terminal");
 const fs = require("fs");
 const path = require("path");
-const os = require("os");
 const { spawn } = require("child_process");
 const config = require("./config");
 
@@ -19,21 +20,39 @@ for (const dir of [config.tempDir, config.sessionDir]) {
 
 const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
 
+let reconnecting = false;
+
 function run(command, args) {
   return new Promise((resolve, reject) => {
-    const child = spawn(command, args, { stdio: ["ignore", "ignore", "pipe"] });
+    const child = spawn(command, args, {
+      stdio: ["ignore", "ignore", "pipe"]
+    });
+
     let errorText = "";
-    child.stderr.on("data", chunk => errorText += chunk.toString());
+
+    child.stderr.on("data", data => {
+      errorText += data.toString();
+    });
+
     child.on("error", reject);
-    child.on("close", code => code === 0
-      ? resolve()
-      : reject(new Error(errorText.slice(-1200) || `${command} terminó con código ${code}`)));
+
+    child.on("close", code => {
+      if (code === 0) resolve();
+      else reject(new Error(
+        errorText.slice(-1200) ||
+        `${command} terminó con código ${code}`
+      ));
+    });
   });
 }
 
 async function streamToBuffer(stream) {
   const chunks = [];
-  for await (const chunk of stream) chunks.push(chunk);
+
+  for await (const chunk of stream) {
+    chunks.push(chunk);
+  }
+
   return Buffer.concat(chunks);
 }
 
@@ -41,45 +60,69 @@ function getMedia(message) {
   const m = message.message || {};
   const quoted = m.extendedTextMessage?.contextInfo?.quotedMessage;
   const source = quoted || m;
-  if (source.imageMessage) return { type: "image", node: source.imageMessage };
-  if (source.videoMessage) return { type: "video", node: source.videoMessage };
-  if (source.documentMessage) return { type: "document", node: source.documentMessage };
+
+  if (source.imageMessage) {
+    return { type: "image", node: source.imageMessage };
+  }
+
+  if (source.videoMessage) {
+    return { type: "video", node: source.videoMessage };
+  }
+
+  if (source.documentMessage) {
+    return { type: "document", node: source.documentMessage };
+  }
+
   return null;
 }
 
 async function downloadMedia(media) {
-  const stream = await downloadContentFromMessage(media.node, media.type);
+  const stream = await downloadContentFromMessage(
+    media.node,
+    media.type
+  );
+
   const buffer = await streamToBuffer(stream);
+
   if (buffer.length > config.maxFileBytes) {
     throw new Error("El archivo supera el límite de 15 MB.");
   }
+
   return buffer;
 }
 
 function safeExt(mime, fallback) {
   const map = {
-    "image/jpeg": ".jpg", "image/png": ".png", "image/webp": ".webp",
-    "video/mp4": ".mp4", "audio/mpeg": ".mp3", "audio/mp4": ".m4a",
-    "audio/ogg": ".ogg", "audio/aac": ".aac"
+    "image/jpeg": ".jpg",
+    "image/png": ".png",
+    "image/webp": ".webp",
+    "video/mp4": ".mp4",
+    "audio/mpeg": ".mp3",
+    "audio/mp4": ".m4a",
+    "audio/ogg": ".ogg",
+    "audio/aac": ".aac"
   };
+
   return map[mime] || fallback;
 }
 
 async function startBot() {
-  const { state, saveCreds } = await useMultiFileAuthState(config.sessionDir);
+  const { state, saveCreds } =
+    await useMultiFileAuthState(config.sessionDir);
+
   let version;
+
   try {
     ({ version } = await fetchLatestBaileysVersion());
   } catch {
-    console.log("No se pudo consultar la versión; Baileys usará su versión predeterminada.");
+    console.log("Usando la versión predeterminada de Baileys.");
   }
 
   const sock = makeWASocket({
-    version,
+    ...(version ? { version } : {}),
     auth: state,
     logger: pino({ level: "silent" }),
     browser: ["Kyro", "Chrome", "1.0.0"],
-    printQRInTerminal: true,
     generateHighQualityLinkPreview: false
   });
 
@@ -87,98 +130,188 @@ async function startBot() {
 
   sock.ev.on("connection.update", async update => {
     const { connection, lastDisconnect, qr } = update;
-    if (qr) console.log("Escaneá el QR desde WhatsApp > Dispositivos vinculados.");
-    if (connection === "open") console.log("KYRO está conectado.");
+
+    if (qr) {
+      console.log("\n========== KYRO ==========");
+      console.log("Escaneá este QR desde WhatsApp:\n");
+      qrcode.generate(qr, { small: true });
+      console.log("==========================\n");
+    }
+
+    if (connection === "connecting") {
+      console.log("Conectando con WhatsApp...");
+    }
+
+    if (connection === "open") {
+      reconnecting = false;
+      console.log("✅ KYRO ESTÁ CONECTADO.");
+    }
+
     if (connection === "close") {
+      if (reconnecting) return;
+
       const code = lastDisconnect?.error?.output?.statusCode;
-      if (code !== DisconnectReason.loggedOut) {
-        console.log("Conexión cerrada. Reintentando...");
-        await sleep(2500);
-        startBot().catch(console.error);
-      } else {
-        console.log("Sesión cerrada. Borrá session/ y volvé a vincular si querés reconectar.");
+
+      if (code === DisconnectReason.loggedOut) {
+        console.log("Sesión cerrada. Hay que volver a vincular WhatsApp.");
+        return;
       }
+
+      reconnecting = true;
+      console.log("Conexión cerrada. Reintentando...");
+
+      await sleep(5000);
+      reconnecting = false;
+
+      startBot().catch(error => {
+        console.error("Error al reconectar:", error);
+      });
     }
   });
 
   sock.ev.on("messages.upsert", async ({ messages, type }) => {
     if (type !== "notify") return;
+
     for (const msg of messages) {
       if (!msg.message || msg.key.fromMe) continue;
+
       const jid = msg.key.remoteJid;
+
       if (!jid || jid === "status@broadcast") continue;
 
-      const body = msg.message.conversation
-        || msg.message.extendedTextMessage?.text
-        || msg.message.imageMessage?.caption
-        || msg.message.videoMessage?.caption
-        || "";
-      const command = body.trim().split(/\s+/)[0].toLowerCase();
-      if (![".s", ".v", ".sv", ".au", ".menu"].includes(command)) continue;
+      const body =
+        msg.message.conversation ||
+        msg.message.extendedTextMessage?.text ||
+        msg.message.imageMessage?.caption ||
+        msg.message.videoMessage?.caption ||
+        "";
 
-      const reply = text => sock.sendMessage(jid, { text }, { quoted: msg });
-      let inputPath, outputPath;
+      const command = body.trim().split(/\s+/)[0].toLowerCase();
+
+      if (![".s", ".v", ".sv", ".au", ".menu"].includes(command)) {
+        continue;
+      }
+
+      const reply = text =>
+        sock.sendMessage(jid, { text }, { quoted: msg });
+
+      let inputPath;
+      let outputPath;
+
       try {
         if (command === ".menu") {
           await reply(
-            "╭─「 *KYRO MULTIMEDIA* 」\n" +
-            "│ .s  — Sticker de imagen sin borde añadido\n" +
-            "│ .v  — Video convertido a sticker animado sin audio\n" +
-            "│ .sv — Video cuadrado con audio (no es sticker nativo)\n" +
-            "│ .au — Extraer audio de un video\n" +
-            "╰──────────────\n" +
-            "Respondé a una imagen o video con el comando correspondiente."
+            "╭━━━〔 💜 KYRO MULTIMEDIA 〕━━━╮\n" +
+            "┃\n" +
+            "┃ 🖼️ .s  → Sticker de imagen\n" +
+            "┃ 🎞️ .v  → Sticker animado sin audio\n" +
+            "┃ 🎬 .sv → Video con audio\n" +
+            "┃ 🎵 .au → Extraer audio de video\n" +
+            "┃ 📋 .menu → Ver este menú\n" +
+            "┃\n" +
+            "╰━━━━━━━━━━━━━━━━━━━━━━━━━━╯\n\n" +
+            "Respondé al archivo con el comando correspondiente."
           );
           continue;
         }
 
         const media = getMedia(msg);
+
         if (!media) {
-          await reply("⚠️ Respondé al archivo con el comando. Ejemplo: respondé a una imagen con *.s*.");
+          await reply(
+            "⚠️ Respondé a una imagen o video con el comando correspondiente."
+          );
           continue;
         }
 
-        const id = `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
+        const id = `${Date.now()}-${Math.random()
+          .toString(36).slice(2, 8)}`;
+
         const inputMime = media.node.mimetype || "";
-        const inputExt = safeExt(inputMime, media.type === "video" ? ".mp4" : ".bin");
+        const inputExt = safeExt(
+          inputMime,
+          media.type === "video" ? ".mp4" : ".bin"
+        );
+
         inputPath = path.join(config.tempDir, id + inputExt);
+
         const buffer = await downloadMedia(media);
         fs.writeFileSync(inputPath, buffer);
 
+        // STICKER DE IMAGEN
         if (command === ".s") {
-          if (media.type !== "image") throw new Error("Para .s necesitás responder a una imagen.");
-          // Convierte a WebP sin dibujar contorno blanco.
-          const sticker = await sharp(buffer)
-            .rotate()
-            .resize(512, 512, { fit: "contain", background: { r: 0, g: 0, b: 0, alpha: 0 } })
-            .webp({ quality: 85, effort: 5 })
-            .toBuffer();
-          await sock.sendMessage(jid, { sticker }, { quoted: msg });
-        }
+          if (media.type !== "image") {
+            throw new Error("Para .s necesitás responder a una imagen.");
+          }
 
-        if (command === ".v") {
-          if (media.type !== "video") throw new Error("Para .v necesitás responder a un video MP4.");
           outputPath = path.join(config.tempDir, id + ".webp");
+
           await run("ffmpeg", [
-            "-y", "-i", inputPath, "-an",
-            "-vf", "fps=15,scale=512:512:force_original_aspect_ratio=decrease,pad=512:512:(ow-iw)/2:(oh-ih)/2:color=0x00000000,format=yuva420p",
-            "-loop", "0", "-t", "6", "-c:v", "libwebp", "-quality", "70",
-            "-compression_level", "6", outputPath
+            "-y",
+            "-i", inputPath,
+            "-frames:v", "1",
+            "-vf",
+            "scale=512:512:force_original_aspect_ratio=decrease,pad=512:512:(ow-iw)/2:(oh-ih)/2:color=0x00000000,format=yuva420p",
+            "-c:v", "libwebp",
+            "-lossless", "1",
+            outputPath
           ]);
-          await sock.sendMessage(jid, { sticker: fs.readFileSync(outputPath) }, { quoted: msg });
+
+          await sock.sendMessage(jid, {
+            sticker: fs.readFileSync(outputPath)
+          }, { quoted: msg });
         }
 
-        if (command === ".sv") {
-          if (media.type !== "video") throw new Error("Para .sv necesitás responder a un video con audio.");
-          // WhatsApp no admite audio dentro de un sticker nativo.
-          // Se envía un video cuadrado con su audio original.
-          outputPath = path.join(config.tempDir, id + "-audio.mp4");
+        // STICKER ANIMADO
+        if (command === ".v") {
+          if (media.type !== "video") {
+            throw new Error("Para .v necesitás responder a un video.");
+          }
+
+          outputPath = path.join(config.tempDir, id + ".webp");
+
           await run("ffmpeg", [
-            "-y", "-i", inputPath, "-t", "10",
-            "-vf", "scale=512:512:force_original_aspect_ratio=decrease,pad=512:512:(ow-iw)/2:(oh-ih)/2",
-            "-c:v", "libx264", "-preset", "veryfast", "-crf", "28",
-            "-c:a", "aac", "-b:a", "96k", "-movflags", "+faststart", outputPath
+            "-y",
+            "-i", inputPath,
+            "-an",
+            "-t", "6",
+            "-vf",
+            "fps=15,scale=512:512:force_original_aspect_ratio=decrease,pad=512:512:(ow-iw)/2:(oh-ih)/2:color=0x00000000,format=yuva420p",
+            "-loop", "0",
+            "-c:v", "libwebp",
+            "-quality", "70",
+            "-compression_level", "6",
+            outputPath
           ]);
+
+          await sock.sendMessage(jid, {
+            sticker: fs.readFileSync(outputPath)
+          }, { quoted: msg });
+        }
+
+        // VIDEO CON AUDIO
+        if (command === ".sv") {
+          if (media.type !== "video") {
+            throw new Error("Para .sv necesitás responder a un video.");
+          }
+
+          outputPath = path.join(config.tempDir, id + "-audio.mp4");
+
+          await run("ffmpeg", [
+            "-y",
+            "-i", inputPath,
+            "-t", "10",
+            "-vf",
+            "scale=512:512:force_original_aspect_ratio=decrease,pad=512:512:(ow-iw)/2:(oh-ih)/2",
+            "-c:v", "libx264",
+            "-preset", "veryfast",
+            "-crf", "28",
+            "-c:a", "aac",
+            "-b:a", "96k",
+            "-movflags", "+faststart",
+            outputPath
+          ]);
+
           await sock.sendMessage(jid, {
             video: fs.readFileSync(outputPath),
             mimetype: "video/mp4",
@@ -186,10 +319,23 @@ async function startBot() {
           }, { quoted: msg });
         }
 
+        // EXTRAER AUDIO
         if (command === ".au") {
-          if (media.type !== "video") throw new Error("Para .au necesitás responder a un video.");
+          if (media.type !== "video") {
+            throw new Error("Para .au necesitás responder a un video.");
+          }
+
           outputPath = path.join(config.tempDir, id + ".mp3");
-          await run("ffmpeg", ["-y", "-i", inputPath, "-vn", "-ac", "2", "-b:a", "128k", outputPath]);
+
+          await run("ffmpeg", [
+            "-y",
+            "-i", inputPath,
+            "-vn",
+            "-ac", "2",
+            "-b:a", "128k",
+            outputPath
+          ]);
+
           await sock.sendMessage(jid, {
             audio: fs.readFileSync(outputPath),
             mimetype: "audio/mpeg",
@@ -197,13 +343,21 @@ async function startBot() {
             ptt: false
           }, { quoted: msg });
         }
+
       } catch (error) {
         console.error("Error procesando comando:", error);
-        await reply("❌ No pude procesar ese archivo.\n" + (error.message || "Revisá el formato e intentá otra vez."));
+
+        await reply(
+          "❌ No pude procesar ese archivo.\n" +
+          (error.message || "Revisá el formato e intentá otra vez.")
+        );
+
       } finally {
         for (const file of [inputPath, outputPath]) {
           if (file && fs.existsSync(file)) {
-            try { fs.unlinkSync(file); } catch {}
+            try {
+              fs.unlinkSync(file);
+            } catch {}
           }
         }
       }
