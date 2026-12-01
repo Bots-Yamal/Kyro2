@@ -22,6 +22,48 @@ const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
 
 let reconnecting = false;
 
+// Consulta la versión directamente desde WhatsApp Web.
+async function getWhatsAppVersion() {
+  try {
+    const response = await fetch("https://web.whatsapp.com/sw.js", {
+      headers: {
+        "User-Agent": "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 Chrome/131.0.0.0 Safari/537.36",
+        "sec-fetch-site": "none"
+      },
+      signal: AbortSignal.timeout(10000)
+    });
+
+    if (!response.ok) {
+      throw new Error(`WhatsApp respondió HTTP ${response.status}`);
+    }
+
+    const content = await response.text();
+    const match = content.match(/"client_revision":\s*(\d+)/);
+
+    if (!match) {
+      throw new Error("No se encontró client_revision.");
+    }
+
+    const version = [2, 3000, Number(match[1])];
+
+    console.log("Versión de WhatsApp Web:", version.join("."));
+
+    return version;
+  } catch (error) {
+    console.log("No se pudo consultar la versión web:", error.message);
+    console.log("Intentando consultar la versión de Baileys...");
+
+    const result = await fetchLatestBaileysVersion();
+
+    if (!result?.version) {
+      throw new Error("No se pudo obtener ninguna versión compatible.");
+    }
+
+    console.log("Versión alternativa:", result.version.join("."));
+    return result.version;
+  }
+}
+
 function run(command, args) {
   return new Promise((resolve, reject) => {
     const child = spawn(command, args, {
@@ -110,17 +152,10 @@ async function startBot() {
   const { state, saveCreds } =
     await useMultiFileAuthState(config.sessionDir);
 
-  let version;
-
-  try {
-    ({ version } = await fetchLatestBaileysVersion());
-  } catch (error) {
-    console.log("No se pudo consultar la versión de WhatsApp.");
-    console.log(error.message);
-  }
+  const version = await getWhatsAppVersion();
 
   const sock = makeWASocket({
-    ...(version ? { version } : {}),
+    version,
     auth: state,
     logger: pino({ level: "silent" }),
     browser: ["Kyro", "Chrome", "1.0.0"],
@@ -155,9 +190,10 @@ async function startBot() {
       console.log("\n❌ WHATSAPP DESCONECTADO");
       console.log("Código:", code);
       console.log("Motivo:", error?.message || "Sin mensaje");
-      console.log("Error completo:", error);
+      console.log("Detalles:", error?.output?.payload || error);
 
       if (code === DisconnectReason.loggedOut) {
+        reconnecting = false;
         console.log("La sesión fue cerrada. Hay que volver a vincular.");
         return;
       }
@@ -165,14 +201,16 @@ async function startBot() {
       if (reconnecting) return;
 
       reconnecting = true;
+      console.log("Reintentando en 10 segundos...");
 
-      await sleep(5000);
+      await sleep(10000);
 
-      reconnecting = false;
-
-      startBot().catch(error => {
+      try {
+        await startBot();
+      } catch (error) {
+        reconnecting = false;
         console.error("Error al reconectar:", error);
-      });
+      }
     }
   });
 
@@ -245,6 +283,7 @@ async function startBot() {
         const buffer = await downloadMedia(media);
         fs.writeFileSync(inputPath, buffer);
 
+        // STICKER DE IMAGEN
         if (command === ".s") {
           if (media.type !== "image") {
             throw new Error("Para .s necesitás responder a una imagen.");
@@ -268,6 +307,7 @@ async function startBot() {
           }, { quoted: msg });
         }
 
+        // STICKER ANIMADO
         if (command === ".v") {
           if (media.type !== "video") {
             throw new Error("Para .v necesitás responder a un video.");
@@ -294,6 +334,7 @@ async function startBot() {
           }, { quoted: msg });
         }
 
+        // VIDEO CON AUDIO
         if (command === ".sv") {
           if (media.type !== "video") {
             throw new Error("Para .sv necesitás responder a un video.");
@@ -323,6 +364,7 @@ async function startBot() {
           }, { quoted: msg });
         }
 
+        // EXTRAER AUDIO
         if (command === ".au") {
           if (media.type !== "video") {
             throw new Error("Para .au necesitás responder a un video.");
