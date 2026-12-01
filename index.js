@@ -114,8 +114,9 @@ async function startBot() {
 
   try {
     ({ version } = await fetchLatestBaileysVersion());
-  } catch {
-    console.log("Usando la versión predeterminada de Baileys.");
+  } catch (error) {
+    console.log("No se pudo consultar la versión de WhatsApp.");
+    console.log(error.message);
   }
 
   const sock = makeWASocket({
@@ -148,19 +149,25 @@ async function startBot() {
     }
 
     if (connection === "close") {
-      if (reconnecting) return;
+      const error = lastDisconnect?.error;
+      const code = error?.output?.statusCode;
 
-      const code = lastDisconnect?.error?.output?.statusCode;
+      console.log("\n❌ WHATSAPP DESCONECTADO");
+      console.log("Código:", code);
+      console.log("Motivo:", error?.message || "Sin mensaje");
+      console.log("Error completo:", error);
 
       if (code === DisconnectReason.loggedOut) {
-        console.log("Sesión cerrada. Hay que volver a vincular WhatsApp.");
+        console.log("La sesión fue cerrada. Hay que volver a vincular.");
         return;
       }
 
+      if (reconnecting) return;
+
       reconnecting = true;
-      console.log("Conexión cerrada. Reintentando...");
 
       await sleep(5000);
+
       reconnecting = false;
 
       startBot().catch(error => {
@@ -238,7 +245,6 @@ async function startBot() {
         const buffer = await downloadMedia(media);
         fs.writeFileSync(inputPath, buffer);
 
-        // STICKER DE IMAGEN
         if (command === ".s") {
           if (media.type !== "image") {
             throw new Error("Para .s necesitás responder a una imagen.");
@@ -262,7 +268,6 @@ async function startBot() {
           }, { quoted: msg });
         }
 
-        // STICKER ANIMADO
         if (command === ".v") {
           if (media.type !== "video") {
             throw new Error("Para .v necesitás responder a un video.");
@@ -289,7 +294,6 @@ async function startBot() {
           }, { quoted: msg });
         }
 
-        // VIDEO CON AUDIO
         if (command === ".sv") {
           if (media.type !== "video") {
             throw new Error("Para .sv necesitás responder a un video.");
@@ -319,7 +323,6 @@ async function startBot() {
           }, { quoted: msg });
         }
 
-        // EXTRAER AUDIO
         if (command === ".au") {
           if (media.type !== "video") {
             throw new Error("Para .au necesitás responder a un video.");
