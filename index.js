@@ -22,7 +22,7 @@ const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
 
 let reconnecting = false;
 
-// Consulta la versión directamente desde WhatsApp Web.
+// Obtener la versión de WhatsApp Web.
 async function getWhatsAppVersion() {
   try {
     const response = await fetch("https://web.whatsapp.com/sw.js", {
@@ -34,11 +34,12 @@ async function getWhatsAppVersion() {
     });
 
     if (!response.ok) {
-      throw new Error(`WhatsApp respondió HTTP ${response.status}`);
+      throw new Error(`HTTP ${response.status}`);
     }
 
     const content = await response.text();
-    const match = content.match(/"client_revision":\s*(\d+)/);
+
+    const match = content.match(/\\?"client_revision\\?":\s*(\d+)/);
 
     if (!match) {
       throw new Error("No se encontró client_revision.");
@@ -49,17 +50,19 @@ async function getWhatsAppVersion() {
     console.log("Versión de WhatsApp Web:", version.join("."));
 
     return version;
+
   } catch (error) {
-    console.log("No se pudo consultar la versión web:", error.message);
-    console.log("Intentando consultar la versión de Baileys...");
+    console.log("No se pudo consultar WhatsApp Web:", error.message);
+    console.log("Usando versión alternativa de Baileys...");
 
     const result = await fetchLatestBaileysVersion();
 
     if (!result?.version) {
-      throw new Error("No se pudo obtener ninguna versión compatible.");
+      throw new Error("No se pudo obtener una versión compatible.");
     }
 
     console.log("Versión alternativa:", result.version.join("."));
+
     return result.version;
   }
 }
@@ -79,11 +82,14 @@ function run(command, args) {
     child.on("error", reject);
 
     child.on("close", code => {
-      if (code === 0) resolve();
-      else reject(new Error(
-        errorText.slice(-1200) ||
-        `${command} terminó con código ${code}`
-      ));
+      if (code === 0) {
+        resolve();
+      } else {
+        reject(new Error(
+          errorText.slice(-1200) ||
+          `${command} terminó con código ${code}`
+        ));
+      }
     });
   });
 }
@@ -127,7 +133,7 @@ async function downloadMedia(media) {
   const buffer = await streamToBuffer(stream);
 
   if (buffer.length > config.maxFileBytes) {
-    throw new Error("El archivo supera el límite de 15 MB.");
+    throw new Error("El archivo supera el límite permitido de 15 MB.");
   }
 
   return buffer;
@@ -273,6 +279,7 @@ async function startBot() {
           .toString(36).slice(2, 8)}`;
 
         const inputMime = media.node.mimetype || "";
+
         const inputExt = safeExt(
           inputMime,
           media.type === "video" ? ".mp4" : ".bin"
