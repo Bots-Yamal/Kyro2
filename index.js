@@ -8,7 +8,6 @@ const {
 } = require("@whiskeysockets/baileys");
 
 const pino = require("pino");
-const qrcode = require("qrcode-terminal");
 const fs = require("fs");
 const path = require("path");
 const { spawn } = require("child_process");
@@ -22,7 +21,6 @@ const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
 
 let reconnecting = false;
 
-// Obtener la versión de WhatsApp Web.
 async function getWhatsAppVersion() {
   try {
     const response = await fetch("https://web.whatsapp.com/sw.js", {
@@ -38,7 +36,6 @@ async function getWhatsAppVersion() {
     }
 
     const content = await response.text();
-
     const match = content.match(/\\?"client_revision\\?":\s*(\d+)/);
 
     if (!match) {
@@ -48,7 +45,6 @@ async function getWhatsAppVersion() {
     const version = [2, 3000, Number(match[1])];
 
     console.log("Versión de WhatsApp Web:", version.join("."));
-
     return version;
 
   } catch (error) {
@@ -62,7 +58,6 @@ async function getWhatsAppVersion() {
     }
 
     console.log("Versión alternativa:", result.version.join("."));
-
     return result.version;
   }
 }
@@ -165,20 +160,35 @@ async function startBot() {
     auth: state,
     logger: pino({ level: "silent" }),
     browser: ["Kyro", "Chrome", "1.0.0"],
+    printQRInTerminal: false,
     generateHighQualityLinkPreview: false
   });
 
   sock.ev.on("creds.update", saveCreds);
 
-  sock.ev.on("connection.update", async update => {
-    const { connection, lastDisconnect, qr } = update;
+  // VINCULACIÓN MEDIANTE CÓDIGO
+  if (!state.creds.registered) {
+    const phoneNumber = (process.env.PHONE_NUMBER || "").replace(/\D/g, "");
 
-    if (qr) {
-      console.log("\n========== KYRO ==========");
-      console.log("Escaneá este QR desde WhatsApp:\n");
-      qrcode.generate(qr, { small: true });
-      console.log("==========================\n");
+    if (!phoneNumber) {
+      console.error("❌ Falta configurar PHONE_NUMBER en Bot-Hosting.");
+    } else {
+      try {
+        const code = await sock.requestPairingCode(phoneNumber);
+
+        console.log("\n╔════════════════════════════╗");
+        console.log("       💜 KYRO - VINCULACIÓN");
+        console.log("      Código:", code);
+        console.log("╚════════════════════════════╝\n");
+        console.log("Introducí el código en WhatsApp.");
+      } catch (error) {
+        console.error("❌ Error al generar el código:", error.message);
+      }
     }
+  }
+
+  sock.ev.on("connection.update", async update => {
+    const { connection, lastDisconnect } = update;
 
     if (connection === "connecting") {
       console.log("Conectando con WhatsApp...");
