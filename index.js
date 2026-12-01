@@ -164,31 +164,45 @@ async function startBot() {
     generateHighQualityLinkPreview: false
   });
 
+  let pairingRequested = false;
+
   sock.ev.on("creds.update", saveCreds);
 
-  // VINCULACIÓN MEDIANTE CÓDIGO
-  if (!state.creds.registered) {
-    const phoneNumber = (process.env.PHONE_NUMBER || "").replace(/\D/g, "");
-
-    if (!phoneNumber) {
-      console.error("❌ Falta configurar PHONE_NUMBER en Bot-Hosting.");
-    } else {
-      try {
-        const code = await sock.requestPairingCode(phoneNumber);
-
-        console.log("\n╔════════════════════════════╗");
-        console.log("       💜 KYRO - VINCULACIÓN");
-        console.log("      Código:", code);
-        console.log("╚════════════════════════════╝\n");
-        console.log("Introducí el código en WhatsApp.");
-      } catch (error) {
-        console.error("❌ Error al generar el código:", error.message);
-      }
-    }
-  }
-
+  // EVENTOS DE CONEXIÓN Y VINCULACIÓN
   sock.ev.on("connection.update", async update => {
     const { connection, lastDisconnect } = update;
+
+    // Solicitar código cuando Baileys emite el QR
+    if (
+      update.qr &&
+      !state.creds.registered &&
+      !pairingRequested
+    ) {
+      pairingRequested = true;
+
+      const phoneNumber = (process.env.PHONE_NUMBER || "")
+        .replace(/\D/g, "");
+
+      if (!phoneNumber) {
+        console.error("❌ Falta configurar PHONE_NUMBER en Bot-Hosting.");
+      } else {
+        try {
+          console.log("Solicitando código de vinculación...");
+
+          const code = await sock.requestPairingCode(phoneNumber);
+
+          console.log("\n╔════════════════════════════╗");
+          console.log("       💜 KYRO - VINCULACIÓN");
+          console.log("      Código:", code);
+          console.log("╚════════════════════════════╝\n");
+          console.log("Introducí el código en WhatsApp.");
+
+        } catch (error) {
+          pairingRequested = false;
+          console.error("❌ Error al generar el código:", error.message);
+        }
+      }
+    }
 
     if (connection === "connecting") {
       console.log("Conectando con WhatsApp...");
@@ -230,6 +244,7 @@ async function startBot() {
     }
   });
 
+  // RECEPCIÓN DE MENSAJES
   sock.ev.on("messages.upsert", async ({ messages, type }) => {
     if (type !== "notify") return;
 
@@ -260,6 +275,7 @@ async function startBot() {
       let outputPath;
 
       try {
+        // MENÚ
         if (command === ".menu") {
           await reply(
             "╭━━━〔 💜 KYRO MULTIMEDIA 〕━━━╮\n" +
